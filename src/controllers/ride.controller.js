@@ -631,31 +631,36 @@ exports.pickStudentMorning = async (req, res) => {
 
 
 
-    const { driverId, parentId } = req.body;
+    const {
+      driverId,
+      parentId,
+      clientEventId,
+      eventTimestamp,
+      latitude,
+      longitude,
+      gpsAccuracy
+    } = req.body;
 
-    const result = await rideService.pickStudentMorning(driverId, parentId);
+    const result = await rideService.pickStudentMorning(driverId, parentId, {
+      clientEventId,
+      eventTimestamp,
+      latitude,
+      longitude,
+      gpsAccuracy
+    });
 
     const io = req.app.get('io');
 
-
-
-    await broadcastStudentStatus(io, {
-
-      parentId,
-
-      driverId,
-
-      rideType: 'morning',
-
-      status: 'picked_up',
-
-      timestamp: result.timestamp,
-
-      rideId: result.rideId
-
-    });
-
-
+    if (!result.deduplicated) {
+      await broadcastStudentStatus(io, {
+        parentId,
+        driverId,
+        rideType: 'morning',
+        status: 'picked_up',
+        timestamp: result.timestamp,
+        rideId: result.rideId
+      });
+    }
 
     return res.status(200).json({ success: true, data: result });
 
@@ -687,31 +692,47 @@ exports.dropStudentSchool = async (req, res) => {
 
 
 
-    const { driverId, parentId } = req.body;
+    const {
+      driverId,
+      parentId,
+      clientEventId,
+      eventTimestamp,
+      latitude,
+      longitude,
+      gpsAccuracy,
+      locationException,
+      exceptionReason,
+      distanceMeters
+    } = req.body;
 
-    const result = await rideService.dropStudentSchool(driverId, parentId);
+    const result = await rideService.dropStudentSchool(driverId, parentId, {
+      clientEventId,
+      eventTimestamp,
+      latitude,
+      longitude,
+      gpsAccuracy,
+      locationException,
+      exceptionReason,
+      distanceMeters
+    });
 
     const io = req.app.get('io');
 
+    if (!result.deduplicated) {
+      await broadcastStudentStatus(io, {
+        parentId,
+        driverId,
+        rideType: 'morning',
+        status: 'dropped_at_school',
+        timestamp: result.timestamp,
+        rideId: result.rideId
+      });
 
-
-    await broadcastStudentStatus(io, {
-
-      parentId,
-
-      driverId,
-
-      rideType: 'morning',
-
-      status: 'dropped_at_school',
-
-      timestamp: result.timestamp,
-
-      rideId: result.rideId
-
-    });
-
-
+      if (result.locationException && io) {
+        emitParent(io, parentId, 'locationExceptionReported', result.locationException);
+        io.to('admins').emit('locationExceptionReported', result.locationException);
+      }
+    }
 
     return res.status(200).json({ success: true, data: result });
 
@@ -743,31 +764,36 @@ exports.pickStudentFromSchool = async (req, res) => {
 
 
 
-    const { driverId, parentId } = req.body;
+    const {
+      driverId,
+      parentId,
+      clientEventId,
+      eventTimestamp,
+      latitude,
+      longitude,
+      gpsAccuracy
+    } = req.body;
 
-    const result = await rideService.pickStudentFromSchool(driverId, parentId);
+    const result = await rideService.pickStudentFromSchool(driverId, parentId, {
+      clientEventId,
+      eventTimestamp,
+      latitude,
+      longitude,
+      gpsAccuracy
+    });
 
     const io = req.app.get('io');
 
-
-
-    await broadcastStudentStatus(io, {
-
-      parentId,
-
-      driverId,
-
-      rideType: 'evening',
-
-      status: 'picked_from_school',
-
-      timestamp: result.timestamp,
-
-      rideId: result.rideId
-
-    });
-
-
+    if (!result.deduplicated) {
+      await broadcastStudentStatus(io, {
+        parentId,
+        driverId,
+        rideType: 'evening',
+        status: 'picked_from_school',
+        timestamp: result.timestamp,
+        rideId: result.rideId
+      });
+    }
 
     return res.status(200).json({ success: true, data: result });
 
@@ -799,31 +825,47 @@ exports.dropStudentHome = async (req, res) => {
 
 
 
-    const { driverId, parentId } = req.body;
+    const {
+      driverId,
+      parentId,
+      clientEventId,
+      eventTimestamp,
+      latitude,
+      longitude,
+      gpsAccuracy,
+      locationException,
+      exceptionReason,
+      distanceMeters
+    } = req.body;
 
-    const result = await rideService.dropStudentHome(driverId, parentId);
+    const result = await rideService.dropStudentHome(driverId, parentId, {
+      clientEventId,
+      eventTimestamp,
+      latitude,
+      longitude,
+      gpsAccuracy,
+      locationException,
+      exceptionReason,
+      distanceMeters
+    });
 
     const io = req.app.get('io');
 
+    if (!result.deduplicated) {
+      await broadcastStudentStatus(io, {
+        parentId,
+        driverId,
+        rideType: 'evening',
+        status: 'dropped_at_home',
+        timestamp: result.timestamp,
+        rideId: result.rideId
+      });
 
-
-    await broadcastStudentStatus(io, {
-
-      parentId,
-
-      driverId,
-
-      rideType: 'evening',
-
-      status: 'dropped_at_home',
-
-      timestamp: result.timestamp,
-
-      rideId: result.rideId
-
-    });
-
-
+      if (result.locationException && io) {
+        emitParent(io, parentId, 'locationExceptionReported', result.locationException);
+        io.to('admins').emit('locationExceptionReported', result.locationException);
+      }
+    }
 
     return res.status(200).json({ success: true, data: result });
 
@@ -1032,4 +1074,89 @@ exports.resetTestCycle = async (req, res) => {
 
   }
 
+};
+
+/** UNDO / CORRECTION REQUEST (PRESERVES ORIGINAL HISTORY) */
+exports.undoStudentAction = async (req, res) => {
+  try {
+    const { driverId, parentId, rideType, reason } = req.body || {};
+    if (!driverId || !parentId || !rideType) {
+      return res.status(400).json({
+        success: false,
+        message: 'driverId, parentId and rideType are required'
+      });
+    }
+
+    const result = await rideService.undoStudentAction(driverId, parentId, rideType, reason);
+    const io = req.app.get('io');
+
+    await broadcastStudentStatus(io, {
+      parentId,
+      driverId,
+      rideType,
+      status: result.revertedToStatus,
+      timestamp: result.timestamp,
+      rideId: result.rideId
+    });
+
+    return res.status(200).json({ success: true, data: result });
+  } catch (error) {
+    console.error('UNDO STUDENT ACTION ERROR:', error);
+    return res.status(400).json({
+      success: false,
+      message: error.message || 'Unable to undo student action'
+    });
+  }
+};
+
+/** PARENT RESPONSE TO LOCATION EXCEPTION */
+exports.respondToLocationException = async (req, res) => {
+  try {
+    const { exceptionId } = req.params;
+    const { parentId, decision, issueDetails } = req.body || {};
+
+    if (!exceptionId || !parentId || !decision) {
+      return res.status(400).json({
+        success: false,
+        message: 'exceptionId, parentId and decision are required'
+      });
+    }
+
+    const result = await rideService.respondToLocationException(
+      exceptionId,
+      parentId,
+      decision,
+      issueDetails
+    );
+
+    const io = req.app.get('io');
+    if (io) {
+      io.to('admins').emit('locationExceptionUpdated', result.exception);
+      if (result.issueReport) {
+        io.to('admins').emit('issueReportCreated', result.issueReport);
+      }
+    }
+
+    return res.status(200).json({ success: true, data: result });
+  } catch (error) {
+    console.error('RESPOND LOCATION EXCEPTION ERROR:', error);
+    return res.status(400).json({
+      success: false,
+      message: error.message || 'Unable to respond to location exception'
+    });
+  }
+};
+
+/** GET PARENT LOCATION EXCEPTIONS */
+exports.getParentLocationExceptions = async (req, res) => {
+  try {
+    const { parentId } = req.params;
+    const exceptions = await rideService.getParentLocationExceptions(parentId);
+    return res.status(200).json({ success: true, data: exceptions });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message || 'Unable to fetch location exceptions'
+    });
+  }
 };

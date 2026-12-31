@@ -244,6 +244,7 @@ const getDashboard = async (driverId) => {
       eveningStatus: 1,
       eveningPickedFromSchoolAt: 1,
       eveningDroppedAtHomeAt: 1,
+      pickupDropNote: 1,
       createdAt: 1
     })
     .sort({ studentName: 1 });

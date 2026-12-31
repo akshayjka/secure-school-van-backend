@@ -18,6 +18,30 @@ const locationSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const noteHistorySchema = new mongoose.Schema(
+  {
+    text: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 500
+    },
+    serviceDate: {
+      type: String,
+      default: null
+    },
+    expiresAt: {
+      type: Date,
+      default: null
+    },
+    createdAt: {
+      type: Date,
+      default: Date.now
+    }
+  },
+  { _id: false }
+);
+
 const parentSchema = new mongoose.Schema(
   {
     parentId: {
@@ -187,6 +211,33 @@ const parentSchema = new mongoose.Schema(
         type: String,
         default: null
       }
+    },
+
+    // Pickup / Drop Instructions with validity period
+    pickupDropNote: {
+      text: {
+        type: String,
+        trim: true,
+        default: '',
+        maxlength: 500
+      },
+      serviceDate: {
+        type: String,
+        default: null // YYYY-MM-DD
+      },
+      expiresAt: {
+        type: Date,
+        default: null
+      },
+      updatedAt: {
+        type: Date,
+        default: null
+      }
+    },
+
+    noteHistory: {
+      type: [noteHistorySchema],
+      default: []
     },
 
     attendance: {

@@ -3,7 +3,75 @@ const Ride = require('../models/ride.model');
 const Parent = require('../models/parent.model');
 
 const StudentJourney = require('../models/studentjourney.model');
+const LocationException = require('../models/locationException.model');
+const IssueReport = require('../models/issueReport.model');
 const crypto = require('crypto');
+
+const parseEventTimestamp = (raw) => {
+  if (!raw) return new Date();
+  const parsed = new Date(raw);
+  return Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+};
+
+const createExceptionId = () =>
+  `LEX-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+
+const findExistingByClientEvent = async (parentId, clientEventId, cycleNumber = 1) => {
+  if (!clientEventId) return null;
+  const dateStr = getBusinessDate(new Date());
+  return StudentJourney.findOne({
+    parentId,
+    date: dateStr,
+    cycleNumber,
+    processedEventIds: clientEventId
+  });
+};
+
+const appendJourneyAudit = async ({
+  parent,
+  ride,
+  eventType,
+  status,
+  clientEventId,
+  eventTimestamp,
+  serverTimestamp,
+  latitude,
+  longitude,
+  gpsAccuracy,
+  locationException = false,
+  exceptionReason = '',
+  journeyUpdater
+}) => {
+  const journey = await getOrCreateStudentJourney(
+    parent,
+    eventTimestamp,
+    ride.cycleNumber || 1
+  );
+
+  if (typeof journeyUpdater === 'function') {
+    journeyUpdater(journey);
+  }
+
+  if (clientEventId && !journey.processedEventIds.includes(clientEventId)) {
+    journey.processedEventIds.push(clientEventId);
+  }
+
+  journey.eventHistory.push({
+    eventId: clientEventId || `EVT-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+    eventType,
+    status,
+    clientTimestamp: eventTimestamp,
+    serverTimestamp,
+    latitude: Number.isFinite(Number(latitude)) ? Number(latitude) : null,
+    longitude: Number.isFinite(Number(longitude)) ? Number(longitude) : null,
+    accuracy: Number.isFinite(Number(gpsAccuracy)) ? Number(gpsAccuracy) : null,
+    locationException: Boolean(locationException),
+    exceptionReason: String(exceptionReason || '').trim()
+  });
+
+  await journey.save();
+  return journey;
+};
 
 
 /**
@@ -714,317 +782,540 @@ exports.getRideStatus = async (driverId, rideType, parentId = null) => {
 
  */
 
-exports.pickStudentMorning = async (driverId, parentId) => {
-
+exports.pickStudentMorning = async (driverId, parentId, options = {}) => {
   const ride = await ensureActiveRide(driverId, 'morning');
+  const serverNow = new Date();
+  const eventTime = parseEventTimestamp(options.eventTimestamp);
+  const clientEventId = options.clientEventId ? String(options.clientEventId).trim() : null;
 
-  const now = new Date();
-
-
+  if (clientEventId) {
+    const dup = await findExistingByClientEvent(parentId, clientEventId, ride.cycleNumber || 1);
+    if (dup) {
+      const existingParent = await Parent.findOne({ parentId, driverId });
+      return {
+        parent: existingParent,
+        timestamp: existingParent?.morningPickedUpAt || eventTime,
+        rideId: ride.rideId,
+        deduplicated: true
+      };
+    }
+  }
 
   const parent = await Parent.findOneAndUpdate(
-
     {
-
       parentId,
-
       driverId,
-
       attendance: true,
-
       morningStatus: 'waiting'
-
     },
-
     {
-
       $set: {
-
         morningStatus: 'picked_up',
-
-        morningPickedUpAt: now
-
+        morningPickedUpAt: eventTime
       }
-
     },
-
     {
-
       new: true,
-
       runValidators: true
-
     }
-
   );
 
-
-
   if (!parent) {
-
+    const already = await Parent.findOne({ parentId, driverId, morningStatus: 'picked_up' });
+    if (already) {
+      return {
+        parent: already,
+        timestamp: already.morningPickedUpAt || eventTime,
+        rideId: ride.rideId,
+        deduplicated: true
+      };
+    }
     throw new Error('Student is not waiting for morning pickup');
-
   }
 
-
-
-  const journey = await getOrCreateStudentJourney(
+  await appendJourneyAudit({
     parent,
-    now,
-    ride.cycleNumber || 1
-  );
+    ride,
+    eventType: 'morning_pickup',
+    status: 'picked_up',
+    clientEventId,
+    eventTimestamp: eventTime,
+    serverTimestamp: serverNow,
+    latitude: options.latitude,
+    longitude: options.longitude,
+    gpsAccuracy: options.gpsAccuracy,
+    journeyUpdater: (j) => {
+      j.morning.pickedUpAt = eventTime;
+    }
+  });
 
-  journey.morning.pickedUpAt = now;
-
-  await journey.save();
-
-
-
-  return { parent, timestamp: now, rideId: ride.rideId };
-
+  return { parent, timestamp: eventTime, serverTimestamp: serverNow, rideId: ride.rideId };
 };
 
-
-
 /**
-
  * =========================================================
-
  * MORNING SCHOOL DROP
-
  * =========================================================
-
  */
-
-exports.dropStudentSchool = async (driverId, parentId) => {
-
+exports.dropStudentSchool = async (driverId, parentId, options = {}) => {
   const ride = await ensureActiveRide(driverId, 'morning');
+  const serverNow = new Date();
+  const eventTime = parseEventTimestamp(options.eventTimestamp);
+  const clientEventId = options.clientEventId ? String(options.clientEventId).trim() : null;
 
-  const now = new Date();
-
-
+  if (clientEventId) {
+    const dup = await findExistingByClientEvent(parentId, clientEventId, ride.cycleNumber || 1);
+    if (dup) {
+      const existingParent = await Parent.findOne({ parentId, driverId });
+      return {
+        parent: existingParent,
+        timestamp: existingParent?.morningDroppedAtSchoolAt || eventTime,
+        rideId: ride.rideId,
+        deduplicated: true
+      };
+    }
+  }
 
   const parent = await Parent.findOneAndUpdate(
-
     {
-
       parentId,
-
       driverId,
-
       attendance: true,
-
       morningStatus: 'picked_up'
-
     },
-
     {
-
       $set: {
-
         morningStatus: 'dropped_at_school',
-
-        morningDroppedAtSchoolAt: now
-
+        morningDroppedAtSchoolAt: eventTime
       }
-
     },
-
     {
-
       new: true,
-
       runValidators: true
-
     }
-
   );
 
-
-
   if (!parent) {
-
+    const already = await Parent.findOne({ parentId, driverId, morningStatus: 'dropped_at_school' });
+    if (already) {
+      return {
+        parent: already,
+        timestamp: already.morningDroppedAtSchoolAt || eventTime,
+        rideId: ride.rideId,
+        deduplicated: true
+      };
+    }
     throw new Error('Student must be picked up before school drop');
-
   }
 
+  const isException = Boolean(options.locationException);
+  const reason = String(options.exceptionReason || '').trim() || 'Outside registered drop radius';
 
-const journey = await getOrCreateStudentJourney(
-  parent,
-  now,
-  ride.cycleNumber || 1
-);
+  await appendJourneyAudit({
+    parent,
+    ride,
+    eventType: 'morning_drop',
+    status: isException ? 'Drop reported — Location exception' : 'dropped_at_school',
+    clientEventId,
+    eventTimestamp: eventTime,
+    serverTimestamp: serverNow,
+    latitude: options.latitude,
+    longitude: options.longitude,
+    gpsAccuracy: options.gpsAccuracy,
+    locationException: isException,
+    exceptionReason: isException ? reason : '',
+    journeyUpdater: (j) => {
+      j.morning.droppedAtSchoolAt = eventTime;
+    }
+  });
 
-  journey.morning.droppedAtSchoolAt = now;
+  let locationExceptionRecord = null;
+  if (isException) {
+    locationExceptionRecord = await LocationException.create({
+      exceptionId: createExceptionId(),
+      clientEventId,
+      parentId,
+      driverId,
+      studentName: parent.studentName || '',
+      rideId: ride.rideId,
+      rideType: 'morning',
+      eventType: 'morning_drop',
+      expectedLocation: {
+        latitude: parent.schoolLocation?.latitude ?? null,
+        longitude: parent.schoolLocation?.longitude ?? null,
+        label: parent.schoolName || parent.dropArea || 'School'
+      },
+      reportedLocation: {
+        latitude: Number.isFinite(Number(options.latitude)) ? Number(options.latitude) : null,
+        longitude: Number.isFinite(Number(options.longitude)) ? Number(options.longitude) : null,
+        accuracy: Number.isFinite(Number(options.gpsAccuracy)) ? Number(options.gpsAccuracy) : null
+      },
+      distanceMeters: Number.isFinite(Number(options.distanceMeters)) ? Number(options.distanceMeters) : null,
+      reason,
+      eventLabel: 'Drop reported — Location exception',
+      status: 'pending_review',
+      clientTimestamp: eventTime,
+      serverTimestamp: serverNow
+    });
+  }
 
-  await journey.save();
-
-
-
-  return { parent, timestamp: now, rideId: ride.rideId };
-
+  return {
+    parent,
+    timestamp: eventTime,
+    serverTimestamp: serverNow,
+    rideId: ride.rideId,
+    locationException: locationExceptionRecord
+  };
 };
 
-
-
 /**
-
  * =========================================================
-
  * EVENING PICKUP FROM SCHOOL
-
  * =========================================================
-
  */
-
-exports.pickStudentFromSchool = async (driverId, parentId) => {
-
+exports.pickStudentFromSchool = async (driverId, parentId, options = {}) => {
   const ride = await ensureActiveRide(driverId, 'evening');
+  const serverNow = new Date();
+  const eventTime = parseEventTimestamp(options.eventTimestamp);
+  const clientEventId = options.clientEventId ? String(options.clientEventId).trim() : null;
 
-  const now = new Date();
-
-
-
-  const parent = await Parent.findOneAndUpdate(
-
-    {
-
-      parentId,
-
-      driverId,
-
-      attendance: true,
-
-      eveningStatus: 'waiting_school_finish'
-
-    },
-
-    {
-
-      $set: {
-
-        eveningStatus: 'picked_from_school',
-
-        eveningPickedFromSchoolAt: now,
-
-        eveningDroppedAtHomeAt: null
-
-      }
-
-    },
-
-    {
-
-      new: true,
-
-      runValidators: true
-
+  if (clientEventId) {
+    const dup = await findExistingByClientEvent(parentId, clientEventId, ride.cycleNumber || 1);
+    if (dup) {
+      const existingParent = await Parent.findOne({ parentId, driverId });
+      return {
+        parent: existingParent,
+        timestamp: existingParent?.eveningPickedFromSchoolAt || eventTime,
+        rideId: ride.rideId,
+        deduplicated: true
+      };
     }
-
-  );
-
-
-
-  if (!parent) {
-
-    throw new Error('Student is not waiting for school pickup');
-
   }
 
+  const parent = await Parent.findOneAndUpdate(
+    {
+      parentId,
+      driverId,
+      attendance: true,
+      eveningStatus: 'waiting_school_finish'
+    },
+    {
+      $set: {
+        eveningStatus: 'picked_from_school',
+        eveningPickedFromSchoolAt: eventTime,
+        eveningDroppedAtHomeAt: null
+      }
+    },
+    {
+      new: true,
+      runValidators: true
+    }
+  );
 
+  if (!parent) {
+    const already = await Parent.findOne({ parentId, driverId, eveningStatus: 'picked_from_school' });
+    if (already) {
+      return {
+        parent: already,
+        timestamp: already.eveningPickedFromSchoolAt || eventTime,
+        rideId: ride.rideId,
+        deduplicated: true
+      };
+    }
+    throw new Error('Student is not waiting for school pickup');
+  }
 
-  const journey = await getOrCreateStudentJourney(parent, now);
+  await appendJourneyAudit({
+    parent,
+    ride,
+    eventType: 'evening_pickup',
+    status: 'picked_from_school',
+    clientEventId,
+    eventTimestamp: eventTime,
+    serverTimestamp: serverNow,
+    latitude: options.latitude,
+    longitude: options.longitude,
+    gpsAccuracy: options.gpsAccuracy,
+    journeyUpdater: (j) => {
+      j.evening.pickedFromSchoolAt = eventTime;
+      j.evening.droppedAtHomeAt = null;
+    }
+  });
 
-  journey.evening.pickedFromSchoolAt = now;
-
-  journey.evening.droppedAtHomeAt = null;
-
-  await journey.save();
-
-
-
-  return { parent, timestamp: now, rideId: ride.rideId };
-
+  return { parent, timestamp: eventTime, serverTimestamp: serverNow, rideId: ride.rideId };
 };
-
-
 
 /**
-
  * =========================================================
-
  * EVENING DROP AT HOME
-
  * =========================================================
-
  */
-
-exports.dropStudentHome = async (driverId, parentId) => {
-
+exports.dropStudentHome = async (driverId, parentId, options = {}) => {
   const ride = await ensureActiveRide(driverId, 'evening');
+  const serverNow = new Date();
+  const eventTime = parseEventTimestamp(options.eventTimestamp);
+  const clientEventId = options.clientEventId ? String(options.clientEventId).trim() : null;
 
-  const now = new Date();
-
-
-
-  const parent = await Parent.findOneAndUpdate(
-
-    {
-
-      parentId,
-
-      driverId,
-
-      attendance: true,
-
-      eveningStatus: 'picked_from_school'
-
-    },
-
-    {
-
-      $set: {
-
-        eveningStatus: 'dropped_at_home',
-
-        eveningDroppedAtHomeAt: now
-
-      }
-
-    },
-
-    {
-
-      new: true,
-
-      runValidators: true
-
+  if (clientEventId) {
+    const dup = await findExistingByClientEvent(parentId, clientEventId, ride.cycleNumber || 1);
+    if (dup) {
+      const existingParent = await Parent.findOne({ parentId, driverId });
+      return {
+        parent: existingParent,
+        timestamp: existingParent?.eveningDroppedAtHomeAt || eventTime,
+        rideId: ride.rideId,
+        deduplicated: true
+      };
     }
-
-  );
-
-
-
-  if (!parent) {
-
-    throw new Error('Student is not currently on the return van');
-
   }
 
+  const parent = await Parent.findOneAndUpdate(
+    {
+      parentId,
+      driverId,
+      attendance: true,
+      eveningStatus: 'picked_from_school'
+    },
+    {
+      $set: {
+        eveningStatus: 'dropped_at_home',
+        eveningDroppedAtHomeAt: eventTime
+      }
+    },
+    {
+      new: true,
+      runValidators: true
+    }
+  );
 
+  if (!parent) {
+    const already = await Parent.findOne({ parentId, driverId, eveningStatus: 'dropped_at_home' });
+    if (already) {
+      return {
+        parent: already,
+        timestamp: already.eveningDroppedAtHomeAt || eventTime,
+        rideId: ride.rideId,
+        deduplicated: true
+      };
+    }
+    throw new Error('Student is not currently on the return van');
+  }
 
-  const journey = await getOrCreateStudentJourney(parent, now);
+  const isException = Boolean(options.locationException);
+  const reason = String(options.exceptionReason || '').trim() || 'Outside registered drop radius';
 
-  journey.evening.droppedAtHomeAt = now;
+  await appendJourneyAudit({
+    parent,
+    ride,
+    eventType: 'evening_drop',
+    status: isException ? 'Drop reported — Location exception' : 'dropped_at_home',
+    clientEventId,
+    eventTimestamp: eventTime,
+    serverTimestamp: serverNow,
+    latitude: options.latitude,
+    longitude: options.longitude,
+    gpsAccuracy: options.gpsAccuracy,
+    locationException: isException,
+    exceptionReason: isException ? reason : '',
+    journeyUpdater: (j) => {
+      j.evening.droppedAtHomeAt = eventTime;
+    }
+  });
+
+  let locationExceptionRecord = null;
+  if (isException) {
+    locationExceptionRecord = await LocationException.create({
+      exceptionId: createExceptionId(),
+      clientEventId,
+      parentId,
+      driverId,
+      studentName: parent.studentName || '',
+      rideId: ride.rideId,
+      rideType: 'evening',
+      eventType: 'evening_drop',
+      expectedLocation: {
+        latitude: parent.pickupLocation?.latitude ?? null,
+        longitude: parent.pickupLocation?.longitude ?? null,
+        label: parent.pickupArea || parent.pickupAddress || 'Home'
+      },
+      reportedLocation: {
+        latitude: Number.isFinite(Number(options.latitude)) ? Number(options.latitude) : null,
+        longitude: Number.isFinite(Number(options.longitude)) ? Number(options.longitude) : null,
+        accuracy: Number.isFinite(Number(options.gpsAccuracy)) ? Number(options.gpsAccuracy) : null
+      },
+      distanceMeters: Number.isFinite(Number(options.distanceMeters)) ? Number(options.distanceMeters) : null,
+      reason,
+      eventLabel: 'Drop reported — Location exception',
+      status: 'pending_review',
+      clientTimestamp: eventTime,
+      serverTimestamp: serverNow
+    });
+  }
+
+  return {
+    parent,
+    timestamp: eventTime,
+    serverTimestamp: serverNow,
+    rideId: ride.rideId,
+    locationException: locationExceptionRecord
+  };
+};
+
+/**
+ * =========================================================
+ * UNDO / CORRECTION MECHANISM (PRESERVES ORIGINAL HISTORY)
+ * =========================================================
+ */
+exports.undoStudentAction = async (driverId, parentId, rideType, reason = 'Accidental tap') => {
+  const ride = await ensureActiveRide(driverId, rideType);
+  const now = new Date();
+  const parent = await Parent.findOne({ parentId, driverId });
+  if (!parent) throw new Error('Student not found for this driver');
+
+  let revertedToStatus = null;
+  let revertedEventType = null;
+
+  if (rideType === 'morning') {
+    if (parent.morningStatus === 'dropped_at_school') {
+      parent.morningStatus = 'picked_up';
+      parent.morningDroppedAtSchoolAt = null;
+      revertedToStatus = 'picked_up';
+      revertedEventType = 'morning_drop';
+    } else if (parent.morningStatus === 'picked_up') {
+      parent.morningStatus = 'waiting';
+      parent.morningPickedUpAt = null;
+      revertedToStatus = 'waiting';
+      revertedEventType = 'morning_pickup';
+    } else {
+      throw new Error('No morning action available to undo');
+    }
+  } else if (rideType === 'evening') {
+    if (parent.eveningStatus === 'dropped_at_home') {
+      parent.eveningStatus = 'picked_from_school';
+      parent.eveningDroppedAtHomeAt = null;
+      revertedToStatus = 'picked_from_school';
+      revertedEventType = 'evening_drop';
+    } else if (parent.eveningStatus === 'picked_from_school') {
+      parent.eveningStatus = 'waiting_school_finish';
+      parent.eveningPickedFromSchoolAt = null;
+      revertedToStatus = 'waiting_school_finish';
+      revertedEventType = 'evening_pickup';
+    } else {
+      throw new Error('No evening action available to undo');
+    }
+  }
+
+  await parent.save();
+
+  const journey = await getOrCreateStudentJourney(parent, now, ride.cycleNumber || 1);
+  if (revertedEventType === 'morning_drop') journey.morning.droppedAtSchoolAt = null;
+  if (revertedEventType === 'morning_pickup') journey.morning.pickedUpAt = null;
+  if (revertedEventType === 'evening_drop') journey.evening.droppedAtHomeAt = null;
+  if (revertedEventType === 'evening_pickup') journey.evening.pickedFromSchoolAt = null;
+
+  // Preserve original event history by marking the matching latest event as undone
+  for (let i = journey.eventHistory.length - 1; i >= 0; i--) {
+    if (journey.eventHistory[i].eventType === revertedEventType && !journey.eventHistory[i].undone) {
+      journey.eventHistory[i].undone = true;
+      journey.eventHistory[i].undoneAt = now;
+      journey.eventHistory[i].undoReason = String(reason || 'Accidental tap').trim();
+      break;
+    }
+  }
+
+  journey.eventHistory.push({
+    eventId: `UNDO-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+    eventType: `${revertedEventType}_undo`,
+    status: revertedToStatus,
+    clientTimestamp: now,
+    serverTimestamp: now,
+    exceptionReason: String(reason || 'Accidental tap').trim()
+  });
 
   await journey.save();
 
-
-
-  return { parent, timestamp: now, rideId: ride.rideId };
-
+  return {
+    parent,
+    rideId: ride.rideId,
+    rideType,
+    revertedToStatus,
+    revertedEventType,
+    timestamp: now
+  };
 };
 
+/**
+ * =========================================================
+ * LOCATION EXCEPTION PARENT RESPONSE & ADMIN QUERIES
+ * =========================================================
+ */
+exports.respondToLocationException = async (exceptionId, parentId, decision, issueDetails = '') => {
+  const exception = await LocationException.findOne({ exceptionId, parentId });
+  if (!exception) {
+    throw new Error('Location exception not found');
+  }
+
+  const now = new Date();
+  if (decision === 'confirmed') {
+    exception.parentDecision = 'confirmed';
+    exception.status = 'parent_confirmed';
+    exception.parentRespondedAt = now;
+    await exception.save();
+    return { exception, issueReport: null };
+  }
+
+  if (decision === 'issue_reported') {
+    exception.parentDecision = 'issue_reported';
+    exception.status = 'issue_reported';
+    exception.parentRespondedAt = now;
+    await exception.save();
+
+    const parent = await Parent.findOne({ parentId }).lean();
+    const issueReport = await IssueReport.create({
+      reportId: `ISS-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+      parentId,
+      driverId: exception.driverId,
+      studentName: exception.studentName || parent?.studentName || '',
+      rideId: exception.rideId,
+      rideType: exception.rideType,
+      eventType: exception.eventType,
+      eventTimestamp: exception.clientTimestamp || exception.serverTimestamp,
+      issueType: 'wrong_location',
+      description: String(issueDetails || `Parent flagged location exception (${exception.exceptionId}): ${exception.reason}`).trim(),
+      locationSnapshot: {
+        latitude: exception.reportedLocation?.latitude ?? null,
+        longitude: exception.reportedLocation?.longitude ?? null,
+        address: exception.expectedLocation?.label || ''
+      },
+      status: 'open'
+    });
+
+    return { exception, issueReport };
+  }
+
+  throw new Error('Invalid decision. Use confirmed or issue_reported.');
+};
+
+exports.getParentLocationExceptions = async (parentId) => {
+  return LocationException.find({ parentId }).sort({ createdAt: -1 }).limit(20).lean();
+};
+
+exports.getAdminLocationExceptions = async (statusFilter = '') => {
+  const query = statusFilter && statusFilter !== 'all' ? { status: statusFilter } : {};
+  return LocationException.find(query).sort({ createdAt: -1 }).limit(100).lean();
+};
+
+exports.reviewAdminLocationException = async (exceptionId, status, adminNotes = '', reviewedBy = 'admin') => {
+  const exception = await LocationException.findOne({ exceptionId });
+  if (!exception) throw new Error('Location exception not found');
+
+  exception.status = status || 'admin_reviewed';
+  exception.adminNotes = String(adminNotes || '').trim();
+  exception.reviewedBy = reviewedBy;
+  exception.reviewedAt = new Date();
+  await exception.save();
+  return exception;
+};
 
 async function resetStudentStatusesForRide(driverId, rideType) {
   const filter = {

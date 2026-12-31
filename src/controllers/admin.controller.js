@@ -284,6 +284,8 @@ exports.updateParent = async (req, res) => {
 
 };
 
+const rideService = require('../services/ride.service');
+
 exports.deleteParent = async (req, res) => {
 
   try {
@@ -312,4 +314,43 @@ exports.deleteParent = async (req, res) => {
 
   }
 
+};
+
+exports.getLocationExceptions = async (req, res) => {
+  try {
+    const status = String(req.query.status || '').trim();
+    const exceptions = await rideService.getAdminLocationExceptions(status);
+    res.json({
+      success: true,
+      count: exceptions.length,
+      data: exceptions
+    });
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: error.message
+    });
+  }
+};
+
+exports.reviewLocationException = async (req, res) => {
+  try {
+    const { exceptionId } = req.params;
+    const { status, adminNotes, reviewedBy } = req.body || {};
+    const updated = await rideService.reviewAdminLocationException(
+      exceptionId,
+      status,
+      adminNotes,
+      reviewedBy || 'admin'
+    );
+    res.json({
+      success: true,
+      data: updated
+    });
+  } catch (error) {
+    res.status(400).json({
+      success: false,
+      message: error.message
+    });
+  }
 };

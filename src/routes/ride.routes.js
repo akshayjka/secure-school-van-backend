@@ -41,6 +41,9 @@ router.put('/pick-student-morning', requireHandler('pickStudentMorning'));
 router.put('/drop-student-school', requireHandler('dropStudentSchool'));
 router.put('/pick-student-school', requireHandler('pickStudentFromSchool'));
 router.put('/drop-student-home', requireHandler('dropStudentHome'));
+router.post('/undo-student-action', requireHandler('undoStudentAction'));
+router.post('/location-exception/:exceptionId/parent-response', requireHandler('respondToLocationException'));
+router.get('/location-exceptions/parent/:parentId', requireHandler('getParentLocationExceptions'));
 
 // =========================================================
 // JOURNEY REPORT

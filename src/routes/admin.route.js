@@ -18,6 +18,8 @@ router.put('/parents/:id', adminController.updateParent);
 
 router.delete('/parents/:id', adminController.deleteParent);
 
+router.get('/location-exceptions', adminController.getLocationExceptions);
 
+router.patch('/location-exceptions/:exceptionId', adminController.reviewLocationException);
 
 module.exports = router;

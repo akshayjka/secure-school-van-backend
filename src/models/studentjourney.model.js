@@ -48,6 +48,30 @@ const studentJourneySchema = new mongoose.Schema(
         type: Date,
         default: null
       }
+    },
+    processedEventIds: {
+      type: [String],
+      default: []
+    },
+    eventHistory: {
+      type: [
+        {
+          eventId: { type: String, default: null },
+          eventType: { type: String, required: true },
+          status: { type: String, required: true },
+          clientTimestamp: { type: Date, default: null },
+          serverTimestamp: { type: Date, default: Date.now },
+          latitude: { type: Number, default: null },
+          longitude: { type: Number, default: null },
+          accuracy: { type: Number, default: null },
+          locationException: { type: Boolean, default: false },
+          exceptionReason: { type: String, default: '' },
+          undone: { type: Boolean, default: false },
+          undoneAt: { type: Date, default: null },
+          undoReason: { type: String, default: '' }
+        }
+      ],
+      default: []
     }
   },
   {
